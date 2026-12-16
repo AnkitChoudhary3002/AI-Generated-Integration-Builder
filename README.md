@@ -1,4 +1,4 @@
-# CloudEagle AI Integration Builder (MVP v2)
+# CloudEagle AI Integration Builder 
 
 A prototype that turns SaaS API documentation into a reviewed, read-only integration starter. It is an MVP, not a production system.
 
