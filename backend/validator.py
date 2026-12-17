@@ -12,7 +12,8 @@ URL = re.compile(r"https?://([A-Za-z0-9\.\-]+)")
 
 
 def validate_package(files: dict[str, str], allowed_hosts: set[str] | None = None) -> dict:
-    allowed_hosts = allowed_hosts or {"api.calendly.com"}
+    if allowed_hosts is None:
+        allowed_hosts = {"api.calendly.com"}
     checks = []
     for name, source in files.items():
         if not name.endswith(".py"):
@@ -39,3 +40,10 @@ def validate_package(files: dict[str, str], allowed_hosts: set[str] | None = Non
     passed = bool(checks) and all(c["passed"] for c in checks)
     return {"passed": passed, "checks": checks,
             "summary": "All static checks passed." if passed else "One or more static checks failed."}
+
+def allowed_hosts(analysis):
+    """Host allow-list taken from the analyzed API's base URL (None = Calendly default)."""
+    if analysis is None:
+        return None
+    host = analysis.get("host")
+    return {host} if host else set()

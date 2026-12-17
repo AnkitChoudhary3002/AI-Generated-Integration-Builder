@@ -1,7 +1,7 @@
 import ipaddress
 import json
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 import yaml
@@ -65,28 +65,57 @@ def _from_spec(spec: dict):
                                   "purpose": detail.get("summary") or detail.get("operationId") or "No summary supplied"})
     return spec.get("info", {}).get("title", "Custom SaaS application"), auth, endpoints
 
+def _base_url(spec: dict, spec_url: str = "") -> str:
+    """Absolute https base URL. Relative/missing servers resolve against the URL the spec was fetched from."""
+    servers = spec.get("servers") or []
+    if servers and isinstance(servers[0], dict):
+        raw = str(servers[0].get("url", ""))
+        for k, v in (servers[0].get("variables") or {}).items():
+            raw = raw.replace("{" + k + "}", str((v or {}).get("default", "")))
+        if raw.startswith("https://"):
+            return raw.rstrip("/")
+        if spec_url.startswith("https://") and raw:
+            return urljoin(spec_url, raw).rstrip("/")
+    elif spec_url.startswith("https://") and "host" not in spec:
+        p = urlparse(spec_url)
+        return f"https://{p.netloc}"  # OpenAPI 3 default server is "/"
+    if spec.get("host") and "https" in (spec.get("schemes") or ["https"]):  # Swagger 2
+        return f"https://{spec['host']}{spec.get('basePath', '')}".rstrip("/")
+    return ""
 
-def analyze_documentation(url: str, content: bytes | None = None, filename: str | None = None) -> dict:
+def analyze_documentation(url: str, content: bytes | None = None, filename: str | None = None, base_url_override: str = "") -> dict:
     app = "Calendly" if "calendly" in url.lower() or (filename and "calendly" in filename.lower()) else "Custom SaaS application"
     endpoints, auth, source = [], "Review specification", "none"
     note = ""
+    base_url = ""
     if content:
         spec = _load_spec(content.decode("utf-8", errors="replace"))
         if not spec:
             raise ValueError("Uploaded file is not a valid OpenAPI 3/Swagger JSON or YAML document.")
         app, auth, endpoints = _from_spec(spec)
+        base_url = _base_url(spec)
         source = "uploaded OpenAPI spec"
     else:
         spec = _fetch_spec(url)
         if spec:
             app, auth, endpoints = _from_spec(spec)
+            base_url = _base_url(spec, url)
             source = "OpenAPI spec fetched from URL"
         elif app == "Calendly":
             endpoints, auth, source = list(CALENDLY_ENDPOINTS), "Bearer token / OAuth 2.0", "built-in Calendly starter profile"
+            base_url = "https://api.calendly.com"
             note = "The Calendly docs page is JavaScript-rendered, so a built-in starter profile was used. Verify it against the live docs."
         else:
             note = "No machine-readable spec found at this URL. Upload an OpenAPI JSON/YAML file."
+    override = (base_url_override or "").strip().rstrip("/")
+    if override:
+        if not override.startswith("https://") or not urlparse(override).hostname:
+            raise ValueError("API base URL override must be a valid https:// URL.")
+        base_url = override
+    if source != "none" and not base_url and app != "Calendly":
+        note = (note + " " if note else "") + "No absolute https server URL in the spec: enter the API base URL below and analyze again."
     if not endpoints:
         endpoints = [{"method": "GET", "path": "/", "purpose": "No endpoints detected; provide an OpenAPI specification."}]
     return {"application": app, "source_url": url, "auth": auth, "endpoints": endpoints,
-            "capabilities": CAPS, "source": source, "notes": note}
+            "capabilities": CAPS, "source": source, "notes": note,
+            "base_url": base_url, "host": urlparse(base_url).hostname if base_url else ""}

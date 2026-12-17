@@ -5,13 +5,13 @@ import os
 import streamlit as st
 from dotenv import load_dotenv
 load_dotenv(override=True)
-from backend.generator import compare_models, generate_integration
+from backend.generator import DEFAULT_MODEL, compare_models, generate_integration
+from backend.templates import profile
 from backend.parser import analyze_documentation
-from backend.validator import validate_package
 from backend.sandbox import run_sandbox_tests
 from backend.package import build_package
-
-st.set_page_config(page_title="CloudEagle | AI Integration Builder", page_icon="", layout="wide")
+from backend.validator import validate_package, allowed_hosts
+st.set_page_config(page_title="CloudEagle | AI Integration Builder", page_icon="©️", layout="wide")
 
 st.markdown("""
 
@@ -226,14 +226,19 @@ if "validation" not in st.session_state: st.session_state.validation = None
 if "sandbox" not in st.session_state: st.session_state.sandbox = None
 if "approved" not in st.session_state: st.session_state.approved = False
 
+def _start_building():
+    for k, v in (("analysis", None), ("package", None), ("validation", None), ("sandbox", None), ("approved", False)):
+        st.session_state[k] = v
+    st.session_state.page = "Documentation"  # callbacks may set the radio's key before it is drawn
+
 with st.sidebar:
-    st.title("🔗 CloudEagle")
+    st.title("©️ CloudEagle")
     st.caption("AI Integration Builder")
     st.sidebar.caption("API key loaded: " + str(bool(os.getenv("OPENROUTER_API_KEY"))))
-    page = st.radio("WORKSPACE", ["Overview", "Documentation", "Code generator", "Testing center", "Deployment"])
+    page = st.radio("WORKSPACE", ["Overview", "Documentation", "Code generator", "Testing center", "Deployment"], key="page")
     st.divider()
-    st.caption("MVP · Calendly starter integration")
-    st.info("Safe-by-default: generated code is reviewed and tested locally. No production deployment is performed.")
+    st.caption("MVP · Public specs profile(Calendly) + OpenAPI-driven integrations")
+    st.info("Safe-by-default: generated code is reviewed and tested locally.")
 
 st.title("AI Integration Builder")
 st.caption("Turn API documentation into a reviewed, testable SaaS integration.")
@@ -257,14 +262,8 @@ if page == "Overview":
         st.write("4. Run the client against a mock API in a separate process")
         st.write("5. Review production-readiness checklist")
     with b:
-        st.info("This MVP starts with a documented Calendly connector template. You can also upload an OpenAPI JSON/YAML file or paste a URL that serves one.")
-        if st.button("Start building", type="primary", use_container_width=True):
-            st.session_state.analysis = None
-            st.session_state.package = None
-            st.session_state.validation = None
-            st.session_state.sandbox = None
-            st.session_state.approved = False
-            st.rerun()
+        st.info("This MVP ships a documented Calendly connector template. For any other app, upload an OpenAPI JSON/YAML file or paste a URL that serves one; the client is built from its base URL and GET endpoints.")
+        st.button("Start building", type="primary", use_container_width=True, on_click=_start_building)
     if st.session_state.package:
         st.success("A generated integration package is available. Continue in Code generator or Testing center.")
 
@@ -274,10 +273,12 @@ elif page == "Documentation":
     url = st.text_input("Documentation URL", value=default_url)
     st.caption("A URL that serves an OpenAPI JSON/YAML file is fetched and parsed (HTTPS only, private addresses blocked). Calendly's docs page is JavaScript-rendered, so a built-in starter profile is used for it and labelled as such. Other doc pages need an uploaded spec.")
     uploaded = st.file_uploader("Or upload an OpenAPI specification", type=["json", "yaml", "yml"])
+    base_override = st.text_input("API base URL (optional)", value="", placeholder="https://api.example.com/v1",
+                                  help="Only needed when the spec has no absolute https server URL (e.g. uploaded specs with relative or missing servers).")
     if st.button("Analyze documentation", type="primary"):
         with st.spinner("Analyzing documentation..."):
             try:
-                st.session_state.analysis = analyze_documentation(url, uploaded.getvalue() if uploaded else None, uploaded.name if uploaded else None)
+                st.session_state.analysis = analyze_documentation(url, uploaded.getvalue() if uploaded else None, uploaded.name if uploaded else None, base_override)
                 st.session_state.package = None
                 st.session_state.validation = None
                 st.session_state.sandbox = None
@@ -303,8 +304,8 @@ elif page == "Code generator":
     if not st.session_state.analysis:
         st.info("Analyze documentation first.")
     else:
-        use_ai = st.toggle("Generate with AI (OpenRouter)", value=False, help="Needs OPENROUTER_API_KEY. Off = built-in Calendly template, no AI call.")
-        model = st.text_input("Model", value=os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini"), disabled=not use_ai)
+        use_ai = st.toggle("Generate with AI (OpenRouter)", value=False, help="Needs OPENROUTER_API_KEY. Off = deterministic template (Calendly profile, or generic from the analyzed endpoints), no AI call.")
+        model = st.text_input("Model", value=os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL), disabled=not use_ai)
         if st.button("Generate integration", type="primary"):
             with st.spinner("Generating, validating and repairing if needed..."):
                 try:
@@ -316,7 +317,7 @@ elif page == "Code generator":
                 except Exception as e:
                     st.error(f"Generation failed: {e}")
         with st.expander("Compare models on this API"):
-            models = st.text_input("Models (comma-separated)", value="openai/gpt-4o-mini, meta-llama/llama-3.3-70b-instruct:free")
+            models = st.text_input("Models (comma-separated)", value="openai/gpt-4o-mini, z-ai/glm-5.3:free")
             if st.button("Run comparison"):
                 with st.spinner("Generating with each model..."):
                     st.session_state.compare = compare_models(st.session_state.analysis, [m.strip() for m in models.split(",") if m.strip()])
@@ -330,7 +331,7 @@ elif page == "Code generator":
                 with st.expander(name, expanded=name == "client.py"):
                     st.code(code, language="python")
             archive = build_package(pkg["files"])
-            st.download_button("Download integration package (.zip)", archive, "cloudeagle_calendly_integration.zip", "application/zip", type="primary")
+            st.download_button("Download integration package (.zip)", archive, f"cloudeagle_{profile(st.session_state.analysis)['slug']}_integration.zip", "application/zip", type="primary")
 
 elif page == "Testing center":
     st.subheader("3. Validate and test safely")
@@ -339,7 +340,7 @@ elif page == "Testing center":
     else:
         st.write("**Static validation** checks Python syntax and basic dangerous-code patterns. It does not prove provider compatibility.")
         if st.button("Run validation", type="primary"):
-            st.session_state.validation = validate_package(st.session_state.package["files"])
+            st.session_state.validation = validate_package(st.session_state.package["files"], allowed_hosts(st.session_state.analysis))
         if st.session_state.validation:
             v = st.session_state.validation
             (st.success if v["passed"] else st.error)(v["summary"])

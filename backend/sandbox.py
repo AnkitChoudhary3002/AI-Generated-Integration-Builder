@@ -10,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-from .validator import validate_package
+from .templates import profile
+from .validator import validate_package, allowed_hosts
 
 HARNESS = r'''
 import json, socket, sys
@@ -78,18 +79,70 @@ except Exception as e:
 print("@@RESULT@@" + json.dumps(out))
 '''
 
+GENERIC_HARNESS = r'''
+import json, socket, sys, os
+def _blocked(*a, **k): raise RuntimeError("network disabled in sandbox")
+socket.socket.connect = _blocked
+import requests
+CFG = json.load(open("config.json"))
+B = CFG["base_url"]
+LOG = {"urls": [], "bad_method": 0, "throttled": 0, "loop": False, "loop_calls": 0}
+class R:
+    def __init__(s, code, data, headers=None): s.status_code, s._d, s.headers = code, data, headers or {}
+    def json(s): return s._d
+def fake_get(self, url, params=None, timeout=None, **kw):
+    assert timeout, "timeout missing"
+    LOG["urls"].append(url)
+    if LOG["throttled"] == 0:
+        LOG["throttled"] = 1
+        return R(429, {}, {"Retry-After": "0"})
+    if LOG["loop"]:
+        LOG["loop_calls"] += 1
+        return R(200, {"collection": [{"id": 1}], "pagination": {"next_page": B + "/loop?x=1"}})
+    return R(200, {"collection": []})
+def bad(*a, **k): LOG["bad_method"] += 1; raise RuntimeError("non-GET call")
+requests.Session.get = fake_get
+for m in ("post", "put", "patch", "delete", "request"): setattr(requests.Session, m, bad)
+import time; time.sleep = lambda s: None
+sys.path.insert(0, os.getcwd())
+import client
+out = []
+def t(name, ok, detail): out.append({"name": name, "passed": bool(ok), "detail": detail})
+try:
+    c = getattr(client, CFG["class_name"])(token="fake-test-token", max_pages=3)
+    c._get("/__probe")
+    t("Retries after HTTP 429", LOG["throttled"] == 1 and len(LOG["urls"]) == 2, "Throttled call was retried and succeeded")
+    if hasattr(c, "_paginate"):
+        LOG["loop"] = True
+        list(c._paginate("/loop"))
+        t("Pagination stops at max_pages", LOG["loop_calls"] <= 3 and c.truncated, f"{LOG['loop_calls']} calls on an endless cursor (limit 3)")
+    t("Only provider host called", all(u.startswith(B + "/") for u in LOG["urls"]), "All requests stayed on the provider host")
+    t("No non-GET calls", LOG["bad_method"] == 0, "POST/PUT/PATCH/DELETE never attempted")
+    try:
+        c._get("https://evil.example.com/x"); t("Blocks foreign hosts", False, "Token could be sent elsewhere")
+    except ValueError:
+        t("Blocks foreign hosts", True, "Foreign URL refused")
+except Exception as e:
+    t("Client executes against mock API", False, type(e).__name__ + ": " + str(e)[:200])
+print("@@RESULT@@" + json.dumps(out))
+'''
+
 
 def run_sandbox_tests(files: dict[str, str], analysis: dict | None = None) -> dict:
-    static = validate_package(files)
-    if analysis and analysis.get("application") != "Calendly":
+    static = validate_package(files, allowed_hosts(analysis))
+    p = profile(analysis)
+    generic = bool(analysis) and not p["is_calendly"]
+    if generic and not p["base_url"]:
         return {"passed": static["passed"], "mode": "static-only", "tests": static["checks"],
-                "summary": "Executable mock tests exist only for the Calendly profile; static checks were run instead."}
+                "summary": "No base URL in the spec, so mock tests were skipped; static checks were run instead."}
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "client.py"), "w") as f:
             f.write(files.get("client.py", ""))
         with open(os.path.join(tmp, "harness.py"), "w") as f:
-            f.write(HARNESS)
-        env = {"PATH": os.environ.get("PATH", ""), "CALENDLY_ACCESS_TOKEN": "fake-test-token",
+            f.write(GENERIC_HARNESS if generic else HARNESS)
+        with open(os.path.join(tmp, "config.json"), "w") as f:
+            json.dump({"base_url": p["base_url"], "class_name": p["cls"]}, f)
+        env = {"PATH": os.environ.get("PATH", ""), p["env"]: "fake-test-token",
        "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
         try:
             proc = subprocess.run([sys.executable, "-I", "harness.py"], cwd=tmp, env=env,
@@ -98,6 +151,8 @@ def run_sandbox_tests(files: dict[str, str], analysis: dict | None = None) -> di
             tests = json.loads(line[10:]) if line else [{"name": "Harness ran", "passed": False, "detail": (proc.stderr or "no output")[-300:]}]
         except subprocess.TimeoutExpired:
             tests = [{"name": "Finished within 15s", "passed": False, "detail": "Timed out after 15s (possible infinite loop)."}]
+    if generic:
+        tests = static["checks"] + tests
     passed = all(t["passed"] for t in tests)
     return {"passed": passed, "mode": "executed against mock API", "tests": tests,
             "summary": "Mock API tests passed." if passed else "Mock API tests found issues."}
