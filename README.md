@@ -1,6 +1,6 @@
-# CloudEagle AI Integration Builder
+# AI Integration Builder
 
-CloudEagle is a Streamlit prototype that turns API documentation into a reviewable, read-only Python connector. It supports a built-in Calendly starter profile and OpenAPI/Swagger specifications for other APIs.
+It is a Streamlit prototype that turns API documentation into a reviewable, read-only Python connector. It supports a built-in Calendly starter profile and OpenAPI/Swagger specifications for other APIs.
 
 This is an MVP for generating and testing integration starters. It does not connect to a production SaaS account or deploy generated code.
 
